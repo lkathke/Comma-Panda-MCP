@@ -68,3 +68,13 @@ scons board/obj/panda_h7.bin.signed -j4
 
 Die fertige Binärdatei wird nach `../firmware/panda_h7.bin.signed` kopiert
 (Original ohne Patch liegt als `panda_h7.bin.signed.orig-nobench` daneben).
+
+---
+
+## Zusatz-Patch (opt-in): Headless KLR_01 Hands-on-Sender
+
+Neu: `board/klr_handson.h` + Hook in `board/main.c` + `KLR_HANDSON`-Env in
+`SConscript`. Sendet KLR_01 (0x25D) autonom aus einem echten Sensor am ADC,
+wenn kein Host redet (Heartbeat weg) -> NOOUTPUT (Relais zu) statt SILENT.
+Nur unter `ALLOW_DEBUG` UND `-DKLR_HANDSON`. Ohne die Env unveraendert.
+Details + Bench-Checkliste: `KLR_HANDS_ON_FIRMWARE.md` §8-9.

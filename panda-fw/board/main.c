@@ -20,6 +20,10 @@
 
 #include "board/sys/power_saving.h"
 
+#if defined(ALLOW_DEBUG) && defined(KLR_HANDSON)
+#include "board/klr_handson.h"
+#endif
+
 #include "board/obj/gitversion.h"
 
 #include "board/can_comms.h"
@@ -229,6 +233,14 @@ static void tick_handler(void) {
           // clear heartbeat engaged state
           heartbeat_engaged = false;
 
+#if defined(ALLOW_DEBUG) && defined(KLR_HANDSON)
+          // Headless Hands-on: statt SILENT+PowerSave in NOOUTPUT (Relais zu =
+          // ein Segment, CAN sendebereit) und den Totmann fuer kuenftige Ticks
+          // stilllegen. Der eigentliche KLR-Send passiert in klr_handson_tick().
+          klr_handson_enter();
+          heartbeat_disabled = true;
+          current_board->set_ir_power(0U);
+#else
           if (current_safety_mode != SAFETY_SILENT) {
             set_safety_mode(SAFETY_SILENT, 0U);
           }
@@ -243,8 +255,14 @@ static void tick_handler(void) {
           // Run fan when device is up but not talking to us.
           // The bootloader enables the SOM GPIO on boot.
           fan_set_power(current_board->read_som_gpio() ? 30U : 0U);
+#endif
         }
       }
+
+#if defined(ALLOW_DEBUG) && defined(KLR_HANDSON)
+      // sensor-gated KLR_01 senden, solange wir headless sind (no-op sonst)
+      klr_handson_tick();
+#endif
 
       // check registers
       check_registers();

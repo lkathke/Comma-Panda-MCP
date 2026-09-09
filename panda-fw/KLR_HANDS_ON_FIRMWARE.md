@@ -250,3 +250,49 @@ brauchen das offene Relais (HCA_03-Blocking). Beide gleichzeitig geht nicht — 
 aber ok, weil headless-KLR ja gerade dann greift, wenn KEIN Laptop (also kein
 Lenk-/ACC-Betrieb) da ist. Die zwei Betriebsarten schliessen sich zeitlich sauber
 gegenseitig aus.
+
+---
+
+## 9. IMPLEMENTIERT (Stand) — Dateien, Enable, offene Bench-Punkte
+
+Umgesetzt in dieser Session (geschrieben + gegen opendbc verifiziert, **nicht**
+kompiliert/geflasht):
+
+### Geaenderte/neue Dateien
+- **`board/klr_handson.h`** (neu): self-contained Sender.
+  - `klr_read_sensor_mV()` — liest den ADC (Default ADC1 ch17 = SBU2/PA1).
+  - `klr_vw_crc()` — VW CRC-8H2F mit KLR-Counter-XOR, eigener LUT
+    (`gen_crc_lookup_table_8(0x2F, ...)`), unabhaengig vom Safety-Mode-Zustand.
+  - `klr_handson_enter()` — Sensorpin auf Analog, `set_safety_mode(NOOUTPUT)`
+    (Relais zu = ein Segment).
+  - `klr_handson_tick()` — sensor-gated KLR_01 bauen + `can_send(..., skip=true)`.
+    Schaltet sich ab, sobald der Modus nicht mehr NOOUTPUT ist (Laptop uebernimmt).
+- **`board/main.c`**: Include (Z. ~23) + im Revert-Block (Host weg) statt
+  SILENT+PowerSave -> `klr_handson_enter()` + `heartbeat_disabled=true`; dazu
+  `klr_handson_tick()` je Tick (8 Hz). Alles unter `#if defined(ALLOW_DEBUG) &&
+  defined(KLR_HANDSON)` — **Default-Build unveraendert**.
+- **`SConscript`**: `KLR_HANDSON=1` env fuegt `-DKLR_HANDSON` hinzu.
+
+### Bauen (WSL) und aktivieren
+```bash
+cd panda-fw
+export PYTHONPATH=$PWD/opendbc:$PYTHONPATH
+KLR_HANDSON=1 scons board/obj/panda_h7.bin.signed -j4
+# -> nach firmware/ kopieren, dann scripts/flash_panda.py
+```
+Ohne `KLR_HANDSON=1` ist das Binary identisch zum bisherigen Bench-Build.
+
+### Verifiziert
+- Message-Inhalt: `klr_vw_crc()` + Byte-Layout == opendbc CANPacker fuer alle
+  16 Counter x {Haende, keine Haende} (0 Abweichungen).
+- Symbol-Sichtbarkeit im Include-Graph (config.h zieht adc/gpio/current_board/
+  heartbeat_disabled vor den Include; set_safety_mode als Forward-Decl ergaenzt).
+
+### NOCH auf dem Bench zu pruefen (nicht aus Code beweisbar)
+1. Kompiliert sauber mit arm-none-eabi + `-DKLR_HANDSON` (kein -Werror-Stolperer).
+2. NOOUTPUT-Uebergang: bleiben Transceiver an / sendet der Bus wirklich? (In
+   NOOUTPUT KEIN PowerSave -> sollte, aber verifizieren.)
+3. Single-Send auf geschlossenem Relais erreicht Kamera UND ACC-Modul (Topologie).
+4. Sensor-Pin: Default SBU2 kollidiert mit Harness/Relais -> auf freien ADC-Pin
+   umziehen und `KLR_SENSOR_*` in klr_handson.h anpassen; analoges Frontend noetig.
+5. Fail-safe-Fenster (`KLR_SENSOR_MV_*`) an das reale Frontend kalibrieren.
