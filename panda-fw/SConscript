@@ -23,9 +23,14 @@ else:
 
   # Opt-in: headless KLR_01 hands-on sender (board/klr_handson.h).
   # Ohne diese Env bleibt das Binary identisch zum normalen Bench-Build.
-  #   Bauen mit:  KLR_HANDSON=1 scons board/obj/panda_h7.bin.signed -j4
-  if os.getenv("KLR_HANDSON"):
+  #   Echt (ADC-Sensor):  KLR_HANDSON=1 scons board/obj/panda_h7.bin.signed -j4
+  #   Test ohne Pin:      KLR_SIM=1     scons board/obj/panda_h7.bin.signed -j4
+  # KLR_SIM impliziert KLR_HANDSON und ersetzt den ADC-Read durch synthetische
+  # Werte (kein Pin/Frontend noetig).
+  if os.getenv("KLR_HANDSON") or os.getenv("KLR_SIM"):
     common_flags += ["-DKLR_HANDSON"]
+  if os.getenv("KLR_SIM"):
+    common_flags += ["-DKLR_SIM"]
 
 def objcopy(source, target, env, for_signature):
     return '$OBJCOPY -O binary %s %s' % (source[0], target[0])

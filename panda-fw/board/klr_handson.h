@@ -20,6 +20,11 @@
 //
 //  NUR unter ALLOW_DEBUG und nur wenn KLR_HANDSON definiert ist (Opt-in-Build).
 //
+//  -DKLR_SIM: Testmodus OHNE Sensor/Pin. klr_read_sensor_mV() liefert dann
+//  synthetische, zyklische Werte (8 s Hand / 4 s keine Hand). So laesst sich der
+//  CAN-Pfad flashen und pruefen, bevor irgendein ADC-Pin verdrahtet ist. In
+//  diesem Modus wird KEIN GPIO angefasst (SBU/Relais bleiben unberuehrt).
+//
 //  !!! HARDWARE-VORBEHALT !!!
 //  Default-Sensorpin unten ist SBU2 (PA1 / ADC1 ch17). Diese Leitung ist beim
 //  red panda fuer Harness-Orientierung + Relais in Benutzung (harness.h). Das
@@ -85,13 +90,28 @@ static uint8_t klr_vw_crc(const uint8_t *d) {
   return (uint8_t)(crc ^ 0xFFU);
 }
 
+#ifdef KLR_SIM
+static uint32_t klr_sim_tick = 0U;
+#endif
+
 // ===================================================================
 //  >>> HIER wird der Sensor gelesen (ADC) <<<
 //  Rueckgabe: mV am Sensorpin. Fail-safe passiert im Aufrufer.
+//
+//  Mit -DKLR_SIM: KEIN ADC/Pin noetig. Liefert plausible In-Band-mV im
+//  Zyklus 8 s "Hand" / 4 s "keine Hand" (bei 8 Hz Tick = 96 Ticks Periode),
+//  damit die komplette Fail-safe-/Sende-Logik wie im Echtbetrieb laeuft.
+//  Zum Verifizieren des CAN-Pfads (reagiert Kamera/ACC-Modul?) ohne Hardware.
 // ===================================================================
 static uint16_t klr_read_sensor_mV(void) {
+#ifdef KLR_SIM
+  uint32_t phase = klr_sim_tick % 96U;
+  klr_sim_tick++;
+  return (phase < 64U) ? 2500U : 800U;  // 2500 = Hand (>= TOUCH), 800 = plausibel/keine Hand
+#else
   const adc_signal_t sig = ADC_CHANNEL_DEFAULT(KLR_SENSOR_ADC, KLR_SENSOR_ADC_CH);
   return adc_get_mV(&sig);
+#endif
 }
 
 // Bringt den Panda in den headless-Hands-on-Zustand. Einmalig beim Host-Verlust.
@@ -100,8 +120,11 @@ static void klr_handson_enter(void) {
     gen_crc_lookup_table_8(0x2FU, klr_crc_lut);
     klr_crc_ready = true;
   }
-  // Sensorpin auf Analog (bricht die Harness-Funktion dieses Pins -- siehe Vorbehalt)
+#ifndef KLR_SIM
+  // Sensorpin auf Analog (bricht die Harness-Funktion dieses Pins -- siehe Vorbehalt).
+  // Im KLR_SIM-Modus NICHT anfassen: wir brauchen keinen Pin.
   set_gpio_mode(KLR_SENSOR_GPIO, KLR_SENSOR_PIN, MODE_ANALOG);
+#endif
 
   // NOOUTPUT: Relais zu (ein Segment), can_silent=false (sendebereit), Nicht-Car.
   if (current_safety_mode != SAFETY_NOOUTPUT) {

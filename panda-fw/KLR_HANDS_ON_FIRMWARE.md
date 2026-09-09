@@ -277,10 +277,16 @@ kompiliert/geflasht):
 ```bash
 cd panda-fw
 export PYTHONPATH=$PWD/opendbc:$PYTHONPATH
+# Echt (ADC-Sensor):
 KLR_HANDSON=1 scons board/obj/panda_h7.bin.signed -j4
+# Test OHNE Pin (synthetische Werte, 8s Hand / 4s keine Hand):
+KLR_SIM=1     scons board/obj/panda_h7.bin.signed -j4
 # -> nach firmware/ kopieren, dann scripts/flash_panda.py
 ```
-Ohne `KLR_HANDSON=1` ist das Binary identisch zum bisherigen Bench-Build.
+Ohne `KLR_HANDSON`/`KLR_SIM` ist das Binary identisch zum bisherigen Bench-Build.
+`KLR_SIM` impliziert `KLR_HANDSON`, ersetzt den ADC-Read durch synthetische
+zyklische Werte und fasst KEINEN GPIO an (SBU/Relais unberuehrt) -- ideal, um den
+CAN-Pfad (reagiert Kamera/ACC-Modul?) zu pruefen, bevor Hardware verdrahtet wird.
 
 ### Verifiziert
 - Message-Inhalt: `klr_vw_crc()` + Byte-Layout == opendbc CANPacker fuer alle
