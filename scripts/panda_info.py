@@ -3,6 +3,21 @@
 
 from __future__ import annotations
 
+import time
+
+# Pause (Sekunden) vor jedem Relais-Schaltvorgang, damit man das Klicken zuordnen kann.
+CLICK_DELAY = 1.5
+
+
+def _countdown_switch(beschreibung: str) -> None:
+    """Kuendigt einen Safety-Mode-Wechsel an und zaehlt runter, bevor das Relais klickt."""
+    print(f"  >> Gleich schaltet das Relais: {beschreibung}")
+    for n in range(3, 0, -1):
+        print(f"     ... klick in {n}", end="\r", flush=True)
+        time.sleep(CLICK_DELAY / 3)
+    print("     ... *KLICK*            ")
+
+
 SAFETY_NAMES = {
     0:  "SILENT (nur zuhören)",
     1:  "HONDA_NIDEC",
@@ -89,6 +104,7 @@ def main() -> None:
         # ALLOUTPUT-Test
         print("Teste ALLOUTPUT-Modus ...")
         try:
+            _countdown_switch("SILENT -> ALLOUTPUT (Bus wird aufgetrennt)")
             p.set_safety_mode(17)  # SAFETY_ALLOUTPUT
             h2 = p.health()
             mode_after = h2.get("safety_mode", h2.get("safety_model", "?"))
@@ -100,11 +116,13 @@ def main() -> None:
             print(f"  [FAIL] ALLOUTPUT fehlgeschlagen: {e}")
 
         # Zurück auf SILENT
+        _countdown_switch("ALLOUTPUT -> SILENT (Bus wird wieder durchgeschleift)")
         p.set_safety_mode(0)
 
         # Prüfe ob Debug-Firmware (ALLOW_DEBUG) -> VOLKSWAGEN_MEB (Mode 34)
         print("\nPrüfe ALLOW_DEBUG (VOLKSWAGEN_MEB = Mode 34, deckt auch Golf 8 / Cupra Leon ab) ...")
         try:
+            _countdown_switch("SILENT -> VOLKSWAGEN_MEB (Bus wird aufgetrennt)")
             p.set_safety_mode(34)
             h3 = p.health()
             mode_after = h3.get("safety_mode", h3.get("safety_model", "?"))
@@ -118,6 +136,7 @@ def main() -> None:
             print(f"  [FAIL] VOLKSWAGEN_MEB Modus nicht verfügbar: {e}")
             print("    -> Standard-Firmware oder Health-Mismatch — neu flashen mit firmware/panda_h7.bin.signed")
 
+        _countdown_switch("VOLKSWAGEN_MEB -> SILENT (Bus wird wieder durchgeschleift)")
         p.set_safety_mode(0)
         p.close()
 

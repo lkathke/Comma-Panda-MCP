@@ -31,3 +31,7 @@ Thumbs.db
 
 # Claude Code local settings
 .claude/settings.local.json
+
+# Session logs / captures (nicht in History)
+scripts/logs/
+scripts/backup/

@@ -10,7 +10,9 @@ dependencies = [
 
 [project.optional-dependencies]
 # Hardware support. Without this the server runs in mock mode only.
-panda = ["pandacan>=0.0.9"]
+# pandacan is only published as 0.0.9 on PyPI (outdated, pins a libusb1 that
+# no longer builds). The current version (0.0.10+) lives only in the git repo.
+panda = ["pandacan @ git+https://github.com/commaai/panda.git"]
 dev = ["pytest>=8.0"]
 
 [project.scripts]
