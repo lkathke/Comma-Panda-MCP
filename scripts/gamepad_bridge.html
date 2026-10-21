@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Gamepad-Bruecke</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #181b22; --line: #2a2f3a; --text: #e8eaef; --muted: #8b93a3;
+    --ok: #3fb950; --warn: #d29922; --bad: #f85149; --accent: #4c8dff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
+    -webkit-user-select: none; user-select: none;
+  }
+  h1 { font-size: 18px; margin: 0 0 12px; font-weight: 600; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+           padding: 12px 14px; margin-bottom: 12px; }
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 4px 0; }
+  .label { color: var(--muted); font-size: 14px; }
+  .pill { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 13px;
+          font-weight: 600; background: var(--line); }
+  .pill.ok { background: rgba(63,185,80,.18); color: var(--ok); }
+  .pill.warn { background: rgba(210,153,34,.18); color: var(--warn); }
+  .pill.bad { background: rgba(248,81,73,.18); color: var(--bad); }
+  .bar { position: relative; height: 22px; background: #0b0d11; border: 1px solid var(--line);
+         border-radius: 6px; overflow: hidden; margin: 4px 0 10px; }
+  .bar .fill { position: absolute; top: 0; bottom: 0; background: var(--accent); }
+  .bar .mid { position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: var(--muted); }
+  .bar.gas .fill { background: var(--ok); left: 0; }
+  .bar.brake .fill { background: var(--bad); left: 0; }
+  .buttons { display: flex; gap: 10px; }
+  .btn { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
+         font-weight: 700; border: 2px solid var(--line); color: var(--muted); }
+  .btn.on { color: #fff; border-color: transparent; }
+  .btn.a.on { background: #2ea043; } .btn.b.on { background: #da3633; }
+  .btn.x.on { background: #1f6feb; } .btn.y.on { background: #bf8700; }
+  .mono { font-family: ui-monospace, Menlo, monospace; font-size: 14px; }
+  .hint { color: var(--warn); font-size: 14px; margin: 6px 0 0; }
+  button.wake { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid var(--line);
+                background: var(--panel); color: var(--text); font-size: 16px; }
+  #status .row { margin: 2px 0; }
+</style>
+</head>
+<body>
+  <h1>Gamepad-Bruecke <span class="label">Prototyp</span></h1>
+
+  <div class="panel">
+    <div class="row"><span class="label">Laptop</span><span id="ws" class="pill bad">getrennt</span></div>
+    <div class="row"><span class="label">Controller</span><span id="gp" class="pill warn">keiner</span></div>
+    <div id="gpname" class="label mono"></div>
+    <div id="hint" class="hint"></div>
+  </div>
+
+  <div class="panel">
+    <div class="row"><span class="label">Lenkung (linker Stick X)</span><span id="steerv" class="mono">+0.00</span></div>
+    <div class="bar"><div class="mid"></div><div id="steer" class="fill"></div></div>
+    <div class="row"><span class="label">Gas (RT)</span><span id="gasv" class="mono">0.00</span></div>
+    <div class="bar gas"><div id="gas" class="fill" style="width:0"></div></div>
+    <div class="row"><span class="label">Bremse (LT)</span><span id="brakev" class="mono">0.00</span></div>
+    <div class="bar brake"><div id="brake" class="fill" style="width:0"></div></div>
+    <div class="buttons">
+      <div id="ba" class="btn a">A</div><div id="bb" class="btn b">B</div>
+      <div id="bx" class="btn x">X</div><div id="by" class="btn y">Y</div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="row"><span class="label">Senderate</span><span id="rate" class="mono">–</span></div>
+    <div class="row"><span class="label">Roundtrip</span><span id="rtt" class="mono">–</span></div>
+    <div class="row"><span class="label">Gesendet / bestaetigt</span><span id="seq" class="mono">–</span></div>
+  </div>
+
+  <div class="panel" id="status"><div class="label">Status vom Laptop</div></div>
+
+  <button class="wake" id="wake">Bildschirm wach halten</button>
+
+<script>
+"use strict";
+const SEND_MS = 20;            // 50 Hz, wie der Fahrzeug-Loop
+const $ = id => document.getElementById(id);
+
+let ws = null, seq = 0, acked = -1, rtt = null;
+const sentAt = new Map();
+let sentCount = 0, rateHz = 0, rateT0 = performance.now();
+
+function setPill(el, text, cls) { el.textContent = text; el.className = "pill " + cls; }
+
+function connect() {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  ws = new WebSocket(proto + "//" + location.host + "/ws");
+  setPill($("ws"), "verbinde ...", "warn");
+  ws.onopen = () => setPill($("ws"), "verbunden", "ok");
+  ws.onclose = () => { setPill($("ws"), "getrennt", "bad"); setTimeout(connect, 1000); };
+  ws.onerror = () => {};
+  ws.onmessage = ev => {
+    let m; try { m = JSON.parse(ev.data); } catch { return; }
+    if (typeof m.ack === "number" && sentAt.has(m.ack)) {
+      rtt = performance.now() - sentAt.get(m.ack);
+      acked = m.ack;
+      for (const k of sentAt.keys()) { if (k <= m.ack) sentAt.delete(k); }
+    }
+    if (m.error) setPill($("ws"), m.error, "bad");
+    if (m.status) renderStatus(m.status);
+  };
+}
+
+function renderStatus(st) {
+  const box = $("status");
+  box.innerHTML = '<div class="label">Status vom Laptop</div>';
+  for (const [k, v] of Object.entries(st)) {
+    const row = document.createElement("div");
+    row.className = "row";
+    const a = document.createElement("span"); a.className = "label"; a.textContent = k;
+    const b = document.createElement("span"); b.className = "mono"; b.textContent = String(v);
+    row.append(a, b); box.append(row);
+  }
+}
+
+function pickGamepad() {
+  if (!navigator.getGamepads) return null;
+  const pads = Array.from(navigator.getGamepads()).filter(Boolean);
+  return pads.find(p => p.mapping === "standard") || pads[0] || null;
+}
+
+function readGamepad(p) {
+  // "standard"-Mapping: axes[0] = linker Stick X, buttons[6]/[7] = LT/RT (value 0..1)
+  const btn = i => p.buttons[i] || { pressed: false, value: 0 };
+  return {
+    id: p.id, mapping: p.mapping,
+    steer: p.axes[0] || 0,
+    gas: btn(7).value, brake: btn(6).value,
+    a: btn(0).pressed, b: btn(1).pressed, x: btn(2).pressed, y: btn(3).pressed,
+  };
+}
+
+const IDLE = { id: "", mapping: "standard", steer: 0, gas: 0, brake: 0, a: false, b: false, x: false, y: false };
+
+function renderValues(gp) {
+  const s = Math.max(-1, Math.min(1, gp.steer));
+  const fill = $("steer");
+  fill.style.left = (s < 0 ? 50 + s * 50 : 50) + "%";
+  fill.style.width = Math.abs(s) * 50 + "%";
+  $("steerv").textContent = (s >= 0 ? "+" : "") + s.toFixed(2);
+  $("gas").style.width = gp.gas * 100 + "%";   $("gasv").textContent = gp.gas.toFixed(2);
+  $("brake").style.width = gp.brake * 100 + "%"; $("brakev").textContent = gp.brake.toFixed(2);
+  for (const k of ["a", "b", "x", "y"]) $("b" + k).classList.toggle("on", gp[k]);
+}
+
+function render(gp) {
+  renderValues(gp || IDLE);   // ohne Controller nichts Altes stehen lassen
+  if (!gp) {
+    setPill($("gp"), "keiner", "warn");
+    $("gpname").textContent = "";
+    if (!navigator.getGamepads) {
+      $("hint").textContent = window.isSecureContext
+        ? "Dieser Browser hat keine Gamepad API."
+        : "Gamepad API nicht verfuegbar - Laptop-Script mit --https starten.";
+    } else {
+      $("hint").textContent = "Controller per Bluetooth koppeln und eine Taste druecken.";
+    }
+    return;
+  }
+  setPill($("gp"), "verbunden", "ok");
+  $("gpname").textContent = gp.id;
+  $("hint").textContent = gp.mapping === "standard" ? "" :
+    "Achtung: kein Standard-Mapping (" + (gp.mapping || "leer") + ") - Belegung kann abweichen.";
+}
+
+function tick() {
+  const p = pickGamepad();
+  const gp = p ? readGamepad(p) : null;
+  render(gp);
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    seq += 1;
+    sentAt.set(seq, performance.now());
+    if (sentAt.size > 500) sentAt.delete(sentAt.keys().next().value);
+    ws.send(JSON.stringify({ seq, rtt, gp }));
+    sentCount += 1;
+  }
+  const now = performance.now();
+  if (now - rateT0 >= 1000) {
+    rateHz = sentCount * 1000 / (now - rateT0); sentCount = 0; rateT0 = now;
+    $("rate").textContent = rateHz.toFixed(0) + " Hz";
+    $("rtt").textContent = rtt == null ? "–" : rtt.toFixed(0) + " ms";
+    $("seq").textContent = seq + " / " + acked;
+  }
+}
+
+// Wake Lock: Display aus -> Safari pausiert JS -> Laptop-Totmann greift (gewollt).
+let wakeLock = null;
+$("wake").onclick = async () => {
+  try {
+    if (wakeLock) { await wakeLock.release(); wakeLock = null; $("wake").textContent = "Bildschirm wach halten"; return; }
+    wakeLock = await navigator.wakeLock.request("screen");
+    $("wake").textContent = "Bildschirm bleibt an (tippen zum Loesen)";
+    wakeLock.addEventListener("release", () => { wakeLock = null; $("wake").textContent = "Bildschirm wach halten"; });
+  } catch (e) {
+    $("wake").textContent = "Wake Lock nicht verfuegbar";
+  }
+};
+
+window.addEventListener("gamepadconnected", () => render(readGamepad(pickGamepad())));
+connect();
+setInterval(tick, SEND_MS);
+</script>
+</body>
+</html>
