@@ -98,6 +98,12 @@ Beim Test mit `steer_and_acc_test.py` (sendet nur ACC_18) kamen Dash-Warnungen *
 ### Radar-Disable-Prozedur (falls Kamera-Position)
 `interface.py` `_radar_communication_control` (UDS). **RISIKO:** Code-Kommentar `interface.py:219`: *„the radar has to be revived manually"* falls es schiefgeht. Vorbedingung `radarDisableEngineOn` (Z.213). → Erst **trocken analysieren/dokumentieren**, bevor wir den Radar wirklich abschalten.
 
+**Ergebnis Okt. 2026 (`scripts/radar_uds_probe.py` / `8_radar_probe.bat`): Radar per UDS von der Kamera-Position aus NICHT erreichbar.**
+- Bus 0, Relais an (ALLOUTPUT) und Relais aus (ELM327): Frames gehen nachweislich raus (Panda-Echo; bei Relais aus auch auf Bus 2 sichtbar), aber **kein einziges Steuergerät antwortet** — weder Radar 0x757, noch Kamera 0x74F (hängt bei Relais aus am selben Draht!), EPS 0x712, Gateway 0x710, noch funktional 0x700. Weder Tester Present noch Read DID F187.
+- Bus 1 (ELM327 = OBD-Mux, ALLOUTPUT = Fusions-CAN): kein Ack/Echo, `faults=8` (CAN-2-Interrupt-Rate) → an Bus 1 hängt nichts (keine OBD-Verbindung am Harness).
+- Die Adressen sind korrekt (Fork `fingerprints.py` SEAT_LEON_MK4 hat FW für 0x757/0x74F) — openpilot liest die aber primär über **Bus 1 mit OBD-Multiplexing**, d. h. über OBD-Port + Gateway.
+- Folge: `--disable-radar` scheitert hier zwangsläufig; Längsregelung über Radar-Ersatz geht so nicht. Optionen: OBD-Verbindung zum Panda-Bus-1 herstellen und Disable + Tester-Present (0x700) darüber schicken, oder Gateway-Position (Panda zwischen Radar und Rest, ACC_18 inline ersetzen).
+
 ### ACC_18-Details (verifiziert gegen Safety + dbc)
 - 32 Byte. `ACC_Sollbeschleunigung_02` Bits 24|11, factor 0.005, offset -7.22. **raw 2046 = 3.01 = INACTIVE**, 2047 = Fehler.
 - Safety-Limits: `max +2.0`, `min -3.5` m/s². Safety blockt ACC_18 ≠ inactive, solange Stock-AEB feuert (`volkswagen_stock_aeb` aus AWV_03 Bit 65).
@@ -120,7 +126,9 @@ Beim Test mit `steer_and_acc_test.py` (sendet nur ACC_18) kamen Dash-Warnungen *
 - `scripts/steer_test_high.py` — **Referenz** (Lenken): Heartbeat, QFK_01-Status, Power-Ramp, Auto-Recovery, CSV-Logger (`scripts/logs/`). Richtungs-Vorzeichen `curv = +raw_x`.
 - `scripts/steer_test.py` — sanftes Lenken (gleiche Fixes, speed-Ramp).
 - `scripts/steer_and_acc_test.py` — Lenken + ACC (RT=Gas, LT=Bremse, `--accel-max`). Enthält Heartbeat (5 Hz), QFK_01-Status, Auto-Recovery, Logger, TA_01/ACC_19 und den Radar-Ersatz (AWV_03/MEB_AWV_01/Strukturen_01/0x700). Krümmung wird mit `CURV_SLEW` rampiert. **Im Fahrzeug noch nicht durchgetestet** (Stand: Message-Builder offline geprüft).
-- Batch-Dateien: `3_steer_only.bat` (nur Lenken, Radar bleibt aktiv) und `4_acc_fahrtest.bat` (Lenken + ACC mit `--disable-radar`).
+- Batch-Dateien: `3_steer_only.bat` (nur Lenken, Radar bleibt aktiv), `4_acc_fahrtest.bat` (Lenken + ACC mit `--disable-radar`, nur >3 km/h) und `7_acc_stopandgo.bat` (zusätzlich `--stop-and-go`, experimentell).
+- **Stop&Go (`--stop-and-go`)** nach Fork-Muster: Aktivierung erst ab 3 km/h, danach bleibt Längs bis in den Stand aktiv. Unter 0,36 km/h ohne Gas → `ACC_Anhalten=1`, Anhalteweg 0,5 m, −0,55 m/s², HMS HOLD; sobald `ESP_21.ESP_Haltebestaetigung` (Bit 53) kommt → Accel INACTIVE + HOLD. RT aus dem Stand bis 1,8 km/h → HMS RELEASE + `ACC_Anfahren=1`, mind. 0,8 m/s². Offline simuliert, **im Auto nicht getestet**.
+- Bremsrampe 4 m/s² pro s (Gas-Aufbau weiter 1,5 m/s² pro s).
 - `scripts/can_tx_diag.py` — CAN-TX/Health-Diagnose.
 - `scripts/flash_panda.py` — Flasher (Option [2] → `firmware/panda_h7.bin.signed`). Flash-Tipp Windows: wenn `LIBUSB_ERROR` mitten im Flash, ist der Panda im Bootstub — einfach nochmal aus dem Bootstub flashen (`reconnect=False`).
 - `panda-fw/` — vendored Firmware-Quelle + `PATCH_NOTES.md`.

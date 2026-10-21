@@ -53,6 +53,9 @@ Flags
                     NUR bei Motor aus moeglich. Ohne dies: Lenkung only.
   --accel-max MS2   Gas-Limit fuer diesen Lauf (Default 1.0, hart auf 2.0 gedeckelt).
   --allow-standstill  Accel-Injektion auch <3 km/h zulassen (GEFAEHRLICH: EPB/Park).
+  --stop-and-go     EXPERIMENTELL: Stop&Go wie der Fork. A wirkt ab 3 km/h, danach
+                    LT bis 0 -> ACC_Anhalten + HMS HOLD (ESP haelt), RT aus dem
+                    Stand -> HMS RELEASE + ACC_Anfahren (startAccel 0.8).
 
 Abhaengigkeiten
 ---------------
@@ -73,7 +76,8 @@ import time
 BUS        = 0         # ADAS-Bus (Harness-/Car-Seite). Radar ist hier erreichbar.
 CAM_BUS    = 2         # Kamera-Seite
 RATE_HZ    = 50        # 50 Hz Loop — gleich wie openpilot ACC_CONTROL_STEP
-MAX_CURV   = 0.05      # rad/m Lenkgrenze (konservativ)
+MAX_CURV   = 0.15      # rad/m Lenkgrenze (wie steer_test_high; Safety-Cap 0.195), dazu
+                       # geschwindigkeitsabhaengig begrenzt (siehe curvature_limits)
 DEADZONE   = 0.05      # Joystick-Totzone
 
 # Lenkkraft-Rampe — exakt wie infinitecable2-Fork (CarControllerParams MEB/MQB_EVO)
@@ -81,8 +85,22 @@ STEERING_POWER_MAX  = 50   # max. Lenkkraft in Prozent (raw = 50/0.4 = 125)
 STEERING_POWER_MIN  = 4    # min. Lenkkraft beim Einsetzen / im Stillstand
 STEERING_POWER_STEP = 2    # max. Änderung pro Frame (50 Hz)
 RAMP_SPEED_MS       = 0.5  # ab dieser vEgo volle Zielkraft (Stillstand-Schutz)
-RECOVER_HOLD_FRAMES = 25   # ~0.5 s sauberer Standby nach EPS-Fault, bevor neu scharf
-CURV_SLEW  = 0.010         # rad/m pro Frame (50 Hz) — Krümmungs-Rampe gegen Lenkruck (wie steer_test_high)
+RECOVER_HOLD_FRAMES = 10   # ~0.2 s sauberer Standby nach EPS-Fault, bevor neu scharf
+
+# Stick-Gefuehl
+STEER_EXPO = 0.6           # 0 = linear, 1 = rein kubisch: kleine Ausschlaege lenken feiner
+HOLD_RATE  = 0.6           # Halte-Modus: Anteil des Max-Einschlags pro Sekunde bei vollem Stick
+CURV_SLEW  = 0.010         # rad/m pro Frame (50 Hz) — Obergrenze der Krümmungs-Rampe (wie steer_test_high)
+
+# Fahrer-Override wie Fork (values.py MEB/MQB_EVO): Lenkkraft sinkt mit Fahrer-Moment
+STEER_DRIVER_ALLOWANCE = 60    # cNm (0.6 Nm): ab hier Kraft reduzieren
+STEER_DRIVER_MAX       = 300   # cNm (3.0 Nm): hier nur noch STEERING_POWER_MIN
+
+# Geschwindigkeitsabhaengige Grenzen wie Fork lateral.py (apply_std_curvature_limits).
+# Die Panda-Safety (lateral.h) prueft dieselben Formeln; drueber -> Frame geblockt.
+MAX_LAT_ACCEL = 3.6        # m/s²  (ISO 3.0 + Strassenneigung)
+MAX_LAT_JERK  = 5.0        # m/s³  (ISO_LATERAL_JERK)
+LIMIT_MARGIN  = 0.9        # Reserve, da Safety evtl. eine andere Speed-Quelle nutzt
 BUS_TIMEOUT_S = 1.0        # so lange nichts auf Bus 0 empfangen -> Auto aus, Senden pausieren
 TX_PAUSE_ERRS = 25         # ~0.5 s TX-Fehler am Stueck (USB-Timeout) -> Senden pausieren
 
@@ -90,8 +108,18 @@ ACCEL_MAX  = 2.0       # m/s² Gaslimit (Panda erzwingt max. 2.0)
 ACCEL_MIN  = -3.5      # m/s² Bremslimit (Panda erzwingt min. -3.5)
 ACCEL_INACTIVE = 3.01  # Sentinel: "kein ACC-Kommando" (raw 2046)
 ACCEL_OVERRIDE = 0.00  # Fahrer-Override: Auto erwartet nicht-inaktiven Wert
-ACCEL_SLEW = 1.5       # m/s² pro Sekunde — max. Änderungsrate (sanfte Übergabe)
-STANDSTILL_KMH = 3.0   # <-- darunter KEINE Accel-Injektion (EPB/Park-Bug)
+ACCEL_SLEW = 1.5       # m/s² pro Sekunde — Gas-Aufbau (sanfte Übergabe)
+BRAKE_SLEW = 4.0       # m/s² pro Sekunde — Bremsen + Bremse loesen (= Fork-Jerk 4.0 m/s³)
+STANDSTILL_KMH = 3.0   # <-- darunter KEINE Accel-Injektion (EPB/Park-Bug); mit --stop-and-go
+                       #     nur noch die Aktivierungsschwelle (A wirkt erst ab hier)
+
+# Stop&Go — Werte aus dem Fork (interface.py MEB/MQB_EVO, mebcan.create_acc_accel_control)
+V_STOPPING_KMH = 0.36  # vEgoStopping 0.1 m/s: darunter (ohne Gas) Anhalte-Modus
+V_STARTING_KMH = 1.8   # vEgoStarting 0.5 m/s: bis hier Anfahr-Modus, sonst Fehler bei zu langsamem Start
+STOP_ACCEL     = -0.55 # stopAccel beim Anhalten
+START_ACCEL    = 0.8   # startAccel beim Anfahren (Fork: zu sanft -> EPB-Abschalt-Bug)
+STOP_DISTANCE  = 0.5   # ACC_Anhalteweg beim Anhalten, MQB_EVO (0 = harte Bremsung!)
+TRIGGER_ON     = 0.05  # Trigger gilt ab hier als gedrueckt
 
 # ACC-Zustaende (mebcan.py)
 ACC_CTRL_ERROR    = 6
@@ -101,6 +129,8 @@ ACC_CTRL_ENABLED  = 2
 ACC_CTRL_DISABLED = 0
 
 ACC_HMS_RAMP_RELEASE = 5
+ACC_HMS_RELEASE      = 4
+ACC_HMS_HOLD         = 1
 ACC_HMS_NO_REQUEST   = 0
 
 # ─── Safety-Konstanten ─────────────────────────────────────────────────────────
@@ -157,20 +187,45 @@ def build_hca03(curvature: float, power_pct: float, active: bool) -> bytes:
     return bytes(data)
 
 
+def curvature_limits(speed_ms: float, period: float) -> tuple[float, float]:
+    """Max. Krümmung und max. Krümmungsänderung pro Frame bei dieser Geschwindigkeit
+    (Fork lateral.py get_max_curvature_average / get_max_curvature_jerk, mit Reserve)."""
+    v2 = max(speed_ms, 1.0) ** 2
+    curv_max  = min(MAX_CURV, LIMIT_MARGIN * MAX_LAT_ACCEL / v2)
+    curv_slew = min(CURV_SLEW, LIMIT_MARGIN * MAX_LAT_JERK / v2 * period)
+    return curv_max, curv_slew
+
+
+def driver_power_target(driver_torque: float) -> float:
+    """Fork carcontroller.py L104: Zielkraft sinkt linear von MAX (0.6 Nm) auf MIN (3.0 Nm).
+    Der Fork nimmt das vorzeichenbehaftete Moment — wir den Betrag, damit es in beide
+    Richtungen wirkt."""
+    trq = abs(driver_torque)
+    if trq <= STEER_DRIVER_ALLOWANCE:
+        return STEERING_POWER_MAX
+    if trq >= STEER_DRIVER_MAX:
+        return STEERING_POWER_MIN
+    frac = (trq - STEER_DRIVER_ALLOWANCE) / (STEER_DRIVER_MAX - STEER_DRIVER_ALLOWANCE)
+    return STEERING_POWER_MAX - frac * (STEERING_POWER_MAX - STEERING_POWER_MIN)
+
+
 def ramp_steering_power(active: bool, power_last: float, curv_target: float,
-                        curv_last: float, speed_ms: float,
+                        curv_meas: float, speed_ms: float, driver_torque: float = 0.0,
                         standstill_test: bool = False) -> tuple[bool, float, float]:
-    """Lenkkraft-Rampe wie carcontroller.py L102-121. Returns (hca_enabled, curvature, power)."""
+    """Lenkkraft-Rampe wie carcontroller.py L102-121. Returns (hca_enabled, curvature, power).
+    Beim Abschalten wird die Krümmung auf die gemessene synchronisiert (wie Fork), damit die
+    EPS beim Herunterfahren nicht gegen den Fahrer zum alten Ziel zieht."""
     if active:
         frac         = 1.0 if standstill_test else min(1.0, max(0.0, speed_ms / RAMP_SPEED_MS))
-        target_power = STEERING_POWER_MIN + frac * (STEERING_POWER_MAX - STEERING_POWER_MIN)
+        target_drv   = driver_power_target(driver_torque)
+        target_power = STEERING_POWER_MIN + frac * (target_drv - STEERING_POWER_MIN)
         lo = max(power_last - STEERING_POWER_STEP, STEERING_POWER_MIN)
         hi = min(power_last + STEERING_POWER_STEP, STEERING_POWER_MAX)
         power = min(max(target_power, lo), hi)
         return True, curv_target, power
     if power_last > 0:
         power = max(power_last - STEERING_POWER_STEP, 0)
-        return True, curv_last, power
+        return True, curv_meas, power
     return False, 0.0, 0.0
 
 
@@ -188,27 +243,37 @@ def acc_control_value(main_switch_on: bool, acc_faulted: bool,
     return ACC_CTRL_DISABLED
 
 
-def acc_hold_type(acc_faulted: bool, long_active: bool, override: bool,
-                  override_begin: bool, long_disabling: bool) -> int:
-    """mebcan.acc_hold_type() — ohne starting/stopping/esp_hold (kein Stop&Go in
-    diesem Tool). RAMP_RELEASE verhindert den EPB-Fehler bei niedriger Geschwindigkeit."""
+def acc_hold_type(acc_faulted: bool, long_active: bool, starting: bool, stopping: bool,
+                  esp_hold: bool, override: bool, override_begin: bool,
+                  long_disabling: bool) -> int:
+    """mebcan.acc_hold_type() 1:1. Ohne --stop-and-go sind starting/stopping/esp_hold
+    immer False. RAMP_RELEASE verhindert den EPB-Fehler bei niedriger Geschwindigkeit."""
     if acc_faulted:
         return ACC_HMS_NO_REQUEST
     if not long_active:
         return ACC_HMS_RAMP_RELEASE if long_disabling else ACC_HMS_NO_REQUEST
     if override:
         return ACC_HMS_RAMP_RELEASE if override_begin else ACC_HMS_NO_REQUEST
+    if starting:
+        return ACC_HMS_RELEASE
+    if stopping or esp_hold:
+        return ACC_HMS_HOLD
     return ACC_HMS_NO_REQUEST
 
 
 # ─── Laengs-Messages (alle via opendbc CANPacker -> CRC+Counter automatisch) ────
 
 def build_acc18(packer, acc_control: int, acc_hold: int, acceleration: float,
-                long_active: bool, speed_kmh: float):
-    """ACC_18 (0x14D) — Spiegelt mebcan.create_acc_accel_control (ohne Stop&Go-Zweig).
-    ACC_Typ=2 fest: genau das macht carstate.py:336 unter DISABLE_RADAR."""
+                long_active: bool, speed_kmh: float, stopping: bool = False,
+                starting: bool = False, esp_hold: bool = False):
+    """ACC_18 (0x14D) — Spiegelt mebcan.create_acc_accel_control inkl. Stop&Go-Feldern.
+    ACC_Typ=2 fest: genau das macht carstate.py:336 unter DISABLE_RADAR.
+    Den Accel-Wert (inkl. INACTIVE bei full stop) bestimmt der Aufrufer."""
     controlling = acc_control in (ACC_CTRL_ACTIVE, ACC_CTRL_OVERRIDE)
-    jerk = 4.0 if controlling else 0.0   # Fork ohne comfort mode: 4.0 m/s³
+    full_stop_no_start = esp_hold and not starting
+    actually_stopping  = stopping and not esp_hold
+    # Fork ohne comfort mode: 4.0 m/s³; im gehaltenen Stand 0
+    jerk = 4.0 if controlling and not full_stop_no_start else 0.0
 
     values = {
         "ACC_Typ":                    2,        # ACC_mit_StopAndGo
@@ -219,9 +284,9 @@ def build_acc18(packer, acc_control: int, acc_hold: int, acceleration: float,
         "ACC_zul_Regelabw_oben":      0.0,
         "ACC_neg_Sollbeschl_Grad_02": jerk,
         "ACC_pos_Sollbeschl_Grad_02": jerk,
-        "ACC_Anfahren":               0,
-        "ACC_Anhalten":               0,
-        "ACC_Anhalteweg":             20.46,
+        "ACC_Anfahren":               1 if starting else 0,
+        "ACC_Anhalten":               1 if actually_stopping else 0,
+        "ACC_Anhalteweg":             STOP_DISTANCE if actually_stopping else 20.46,
         "ACC_Anforderung_HMS":        acc_hold,
         "ACC_AKTIV_regelt":           1 if acc_control == ACC_CTRL_ACTIVE else 0,
         "Speed":                      speed_kmh,
@@ -462,6 +527,14 @@ def parse_esp_21_speed(data: bytes) -> float:
     return (data[4] | (data[5] << 8)) * 0.01
 
 
+def parse_esp_21_hold(data: bytes) -> bool:
+    """ESP_Haltebestaetigung (ESP_21 bit 53 = byte6 bit5): ESP haelt das Auto im Stand.
+    Fork carstate.py:356 (MQB_EVO) -> esp_hold_confirmation."""
+    if len(data) < 7:
+        return False
+    return bool((data[6] >> 5) & 0x01)
+
+
 def parse_motor_51_tsk(data: bytes) -> int:
     """TSK_Status (Motor_51 bit 88|3 = byte11 bits 0-2) — wie volkswagen_meb.h:283.
     2 = bereit/main on, 3/4/5 = ACC engaged, 6/7 = Fehler."""
@@ -596,6 +669,10 @@ def main() -> None:
                         help="Gas-Limit in m/s2 (Default 1.0, hart auf %.1f gedeckelt)." % ACCEL_MAX)
     parser.add_argument("--allow-standstill", action="store_true",
                         help="GEFAEHRLICH: Accel-Injektion auch <3 km/h zulassen (EPB/Park-Bug).")
+    parser.add_argument("--stop-and-go", action="store_true",
+                        help="EXPERIMENTELL: Stop&Go nach Fork-Muster. Aktivieren weiter erst ab "
+                             "3 km/h, danach bleibt Laengs bis in den Stand aktiv: LT bis 0 -> "
+                             "Anhalten + ESP-Halten, RT aus dem Stand -> Anfahren.")
     parser.add_argument("--survey-only", action="store_true",
                         help="Nur mitlesen und Bus-Zustand anzeigen (TSK, Radar-ACC_18, "
                              "Kamera-TA_01, Motor). Sendet NICHTS, beendet danach. "
@@ -636,6 +713,7 @@ def main() -> None:
         print(f"Controller: {joy.get_name()}")
         print("  Linker Stick X -> Lenkung | RT (Axis 5) -> Gas | LT (Axis 4) -> Bremse")
         print("  A -> Aktivieren | B -> Deaktivieren | Ctrl+C -> Beenden")
+        print("  X -> Lenkmodus DIREKT/HALTEN | Y -> im Halte-Modus gerade stellen")
 
     # Logfile nur anlegen, wenn auch geloggt wird -- --survey-only liest nur.
     log_path = None
@@ -650,7 +728,8 @@ def main() -> None:
                        "cmd_curv", "cmd_power", "hca_status", "hca_accept", "eps_angle_deg",
                        "meas_curv", "driver_torque", "speed_kmh", "accel_cmd", "accel_sent",
                        "tsk_status", "gas_pressed", "brake_pressed",
-                       "controls_allowed", "safety_tx_blocked", "faults"])
+                       "controls_allowed", "safety_tx_blocked", "faults",
+                       "stopping", "starting", "esp_hold", "hold_mode", "stick_x"])
         print(f"  Logge nach: {log_path}")
 
     # ── Panda ─────────────────────────────────────────────────────────────────
@@ -724,6 +803,9 @@ def main() -> None:
         print(f"  TA_01 senden: {'ja' if send_ta01 else 'nein (Kamera sendet keins)'}")
         print("  ACHTUNG: AEB ist AUS. Fuss auf der echten Bremse. Nicht <3 km/h injizieren"
               + (" (--allow-standstill aktiv!)" if args.allow_standstill else "") + ".")
+        if args.stop_and_go:
+            print("  STOP&GO (experimentell): A wirkt ab 3 km/h; dann LT bis 0 = Anhalten+Halten,")
+            print("  RT aus dem Stand = Anfahren. Echte Bremse beendet Laengs sofort.")
     else:
         print("  Laengs INAKTIV (Lenkung only).")
     print()
@@ -754,6 +836,14 @@ def main() -> None:
     long_disabled_counter = 0
     long_override_counter = 0
     relay_warned    = False
+    hold_mode       = False       # Lenkmodus: False = direkt, True = halten (Taste X)
+    hold_target     = 0.0         # Halte-Modus: Ziel als Anteil von curv_max (-1..1)
+    btn_x_prev      = False
+    esp_hold        = False       # ESP_21.ESP_Haltebestaetigung
+    long_latched    = False       # Stop&Go: einmal >=3 km/h aktiviert -> bleibt bis in den Stand
+    stopping        = False
+    starting        = False
+    stopped_latched = False       # war im Stand -> RT darf Anfahr-Modus ausloesen
     paused          = False       # Auto aus / USB haengt -> nichts senden, warten
     last_rx         = time.monotonic()
     t_start         = time.monotonic()
@@ -785,6 +875,7 @@ def main() -> None:
                     meas_curv = parse_qfk01_curvature(data)
                 elif arb_id == MSG_ESP_21 and len(data) >= 6:
                     speed_kmh = parse_esp_21_speed(data)
+                    esp_hold = parse_esp_21_hold(data)
                 elif arb_id == MSG_Motor_51 and len(data) >= 12:
                     tsk_status = parse_motor_51_tsk(data)
                     gas_pressed = parse_motor_51_gas(data)
@@ -850,10 +941,22 @@ def main() -> None:
                 active = False
 
             # ── Lenkung ───────────────────────────────────────────────────────
+            # X schaltet zwischen Direkt- und Halte-Modus, Y stellt das Halte-Ziel gerade
+            btn_x, btn_y = joy.get_button(2), joy.get_button(3)
+            if btn_x and not btn_x_prev:
+                hold_mode = not hold_mode
+                print(f"\n>>> Lenkmodus: {'HALTEN (Stick dreht weiter, Loslassen haelt)' if hold_mode else 'DIREKT (Stick = Einschlag)'}",
+                      flush=True)
+            btn_x_prev = btn_x
+            if btn_y:
+                hold_target = 0.0
+
             raw_x = joy.get_axis(0)
             if abs(raw_x) < DEADZONE:
                 raw_x = 0.0
-            curv_target = raw_x * MAX_CURV
+            stick = STEER_EXPO * raw_x ** 3 + (1.0 - STEER_EXPO) * raw_x   # Expo-Kennlinie
+            # Voller Stick = groesste bei dieser Geschwindigkeit erlaubte Krümmung
+            curv_max, curv_slew = curvature_limits(speed_kmh / 3.6, period)
 
             # Auto-Recovery: bei preempted/fault/rejected Befehl zuruecknehmen
             controllable = eps_hca_str not in ("preempted", "fault", "rejected", "FAULT")
@@ -863,13 +966,25 @@ def main() -> None:
                 recover_hold -= 1
             steer_active = active and controllable and recover_hold == 0
 
+            if hold_mode:
+                if steer_active:
+                    hold_target = max(-1.0, min(1.0, hold_target + stick * HOLD_RATE * period))
+                else:
+                    # Waehrend Fahrer-Uebernahme / Standby: Ziel = aktueller Einschlag,
+                    # damit es nach dem Wieder-Aktivieren nicht zur alten Position zieht
+                    hold_target = max(-1.0, min(1.0, meas_curv / curv_max)) if curv_max > 0 else 0.0
+                curv_target = hold_target * curv_max
+            else:
+                curv_target = stick * curv_max
+
             hca_enabled, curv_goal, steering_power = ramp_steering_power(
-                steer_active, steering_power, curv_target, curvature_last,
-                speed_kmh / 3.6, standstill_test=standstill_test,
+                steer_active, steering_power, curv_target, meas_curv,
+                speed_kmh / 3.6, driver_torque=driver_torque, standstill_test=standstill_test,
             )
             if hca_enabled:
-                # Krümmung nur um CURV_SLEW pro Frame ändern (Lateral-Jerk-Limit der Safety)
-                curvature = max(curvature_last - CURV_SLEW, min(curvature_last + CURV_SLEW, curv_goal))
+                # Jerk- und Querbeschleunigungs-Limit wie Safety (sonst blockt der Panda den Frame)
+                curvature = max(curvature_last - curv_slew, min(curvature_last + curv_slew, curv_goal))
+                curvature = max(-curv_max, min(curv_max, curvature))
             else:
                 curvature = 0.0   # Kraft ist dann 0 — Krümmung darf sofort auf 0
             curvature_last = curvature
@@ -879,7 +994,28 @@ def main() -> None:
             rt = trigger_value(joy.get_axis(5))   # Gas
             lt = trigger_value(joy.get_axis(4))   # Bremse
             below_standstill = speed_kmh < STANDSTILL_KMH and not args.allow_standstill
-            long_active = long_enabled and active and not below_standstill
+            if not (long_enabled and active):
+                long_latched = False
+            elif not below_standstill:
+                long_latched = True
+            if args.stop_and_go:
+                # Aktivieren nur ab 3 km/h, danach aktiv bleiben bis in den Stand (wie Fork:
+                # kein abruptes Aussteigen bei niedrigem Tempo)
+                long_active = long_latched
+            else:
+                long_active = long_enabled and active and not below_standstill
+
+            # ── Stop&Go-Zustand (Fork: stopping / starting / esp_hold) ────────
+            gas_req = rt > TRIGGER_ON
+            if long_active and args.stop_and_go:
+                stopping = not gas_req and (speed_kmh < V_STOPPING_KMH or stopping)
+                if stopping or esp_hold:
+                    stopped_latched = True
+                elif speed_kmh > V_STARTING_KMH:
+                    stopped_latched = False
+                starting = gas_req and stopped_latched and speed_kmh <= V_STARTING_KMH
+            else:
+                stopping = starting = stopped_latched = False
 
             # Fork-Zustandsmaschine (carcontroller.py L191-205)
             override = gas_pressed
@@ -893,26 +1029,38 @@ def main() -> None:
             acc_faulted    = tsk_status in (6, 7)
 
             acc_control = acc_control_value(main_switch_on, acc_faulted, long_active, override)
-            acc_hold    = acc_hold_type(acc_faulted, long_active, override,
-                                        override_begin, long_disabling)
+            acc_hold    = acc_hold_type(acc_faulted, long_active, starting, stopping, esp_hold,
+                                        override, override_begin, long_disabling)
 
             if long_active:
                 accel_target = max(ACCEL_MIN, min(accel_max, rt * accel_max - lt * abs(ACCEL_MIN)))
             else:
                 accel_target = 0.0
-            max_delta = ACCEL_SLEW * period
+            # Gas sanft aufbauen, Bremsen (und Bremse loesen) schneller
+            gas_rising = accel_target > accel_cmd and accel_cmd >= 0.0
+            max_delta = (ACCEL_SLEW if gas_rising else BRAKE_SLEW) * period
             accel_cmd += max(-max_delta, min(max_delta, accel_target - accel_cmd))
+            if starting:
+                # startAccel auch in den Rampenwert uebernehmen -> kein Einbruch nach dem Anfahren
+                accel_cmd = max(accel_cmd, START_ACCEL)
 
             # mebcan.create_acc_accel_control L209-217
-            if long_active:
-                accel_sent = ACCEL_OVERRIDE if override else accel_cmd
-            else:
+            if not long_active:
                 accel_sent = ACCEL_INACTIVE
+            elif override:
+                accel_sent = ACCEL_OVERRIDE
+            elif stopping and esp_hold:
+                accel_sent = ACCEL_INACTIVE   # full stop: ESP haelt (HMS HOLD)
+            else:
+                accel_sent = accel_cmd
+                if stopping:
+                    accel_sent = min(accel_sent, STOP_ACCEL)
 
             if long_enabled:
                 # Radar-Ersatz + ACC dauerhaft streamen (auch ohne A-Button!)
                 send_msg(p, build_acc18(packer, acc_control, acc_hold, accel_sent,
-                                        long_active, speed_kmh), tx_state)
+                                        long_active, speed_kmh, stopping=stopping,
+                                        starting=starting, esp_hold=esp_hold), tx_state)
                 if send_ta01:
                     send_msg(p, build_ta01(packer, long_active), tx_state)
                 if f % 3 == 1:    # ~16 Hz
@@ -932,17 +1080,21 @@ def main() -> None:
                            f"{eps_angle:.1f}", f"{meas_curv:.5f}", f"{driver_torque:.0f}",
                            f"{speed_kmh:.1f}", f"{accel_cmd:.3f}", f"{accel_sent:.3f}",
                            tsk_status, int(gas_pressed), int(brake_pressed),
-                           ctrl_allowed, tx_blocked, faults])
+                           ctrl_allowed, tx_blocked, faults,
+                           int(stopping), int(starting), int(esp_hold),
+                           int(hold_mode), f"{raw_x:+.3f}"])
 
             # ── Statuszeile ───────────────────────────────────────────────────
             arrow = "<<" if curvature > 0.001 else (">>" if curvature < -0.001 else " |")
-            lstate = "AKTIV  " if hca_enabled else "STANDBY"
+            lstate = ("AKTIV  " if hca_enabled else "STANDBY") + (" HALT" if hold_mode else "")
             if not long_enabled:
                 astr = "Laengs:aus"
             elif override:
                 astr = "Accel:OVERRIDE"
             elif long_active:
-                astr = f"Accel:{accel_cmd:+5.2f}"
+                sg = (" HOLD" if stopping and esp_hold else " STOP" if stopping
+                      else " START" if starting else "")
+                astr = f"Accel:{accel_sent if accel_sent != ACCEL_INACTIVE else 0.0:+5.2f}{sg}"
             else:
                 astr = "Accel:standby" + (" <3km/h" if below_standstill and active else "")
             print(f"\r[{lstate}] {arrow} K:{curvature:+.4f} P:{steering_power:4.1f}%  "
