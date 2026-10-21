@@ -82,6 +82,9 @@ STEERING_POWER_MIN  = 4    # min. Lenkkraft beim Einsetzen / im Stillstand
 STEERING_POWER_STEP = 2    # max. Änderung pro Frame (50 Hz)
 RAMP_SPEED_MS       = 0.5  # ab dieser vEgo volle Zielkraft (Stillstand-Schutz)
 RECOVER_HOLD_FRAMES = 25   # ~0.5 s sauberer Standby nach EPS-Fault, bevor neu scharf
+CURV_SLEW  = 0.010         # rad/m pro Frame (50 Hz) — Krümmungs-Rampe gegen Lenkruck (wie steer_test_high)
+BUS_TIMEOUT_S = 1.0        # so lange nichts auf Bus 0 empfangen -> Auto aus, Senden pausieren
+TX_PAUSE_ERRS = 25         # ~0.5 s TX-Fehler am Stueck (USB-Timeout) -> Senden pausieren
 
 ACCEL_MAX  = 2.0       # m/s² Gaslimit (Panda erzwingt max. 2.0)
 ACCEL_MIN  = -3.5      # m/s² Bremslimit (Panda erzwingt min. -3.5)
@@ -117,6 +120,14 @@ MSG_ACC_18    = 0x14D   # Laengs-Soll (vom Radar ODER von uns)
 MSG_MOTOR_54  = 0x14C   # Engine_On-Flag (fuer Radar-Disable-Vorbedingung)
 MSG_MOTOR_14  = 0x3BE   # Bremslichtschalter (Bit 28)
 MSG_TA_01     = 0x26B   # Travel Assist (von der Kamera)
+
+# Alles, was der Radar auf Bus 0 sendet und das wir unter LONG|DISABLE_RADAR selbst
+# senden (check_relay=true in volkswagen_meb.h). Sieht der Panda eines davon von einem
+# fremden Steuergeraet auf Bus 0, setzt er nach 1 s relay_malfunction -> ALLE TX geblockt.
+RADAR_TX_IDS = {MSG_ACC_18: "ACC_18", 0x300: "ACC_19", 0x0DB: "AWV_03",
+                0x16A954AD: "MEB_AWV_01", 0x24F: "Strukturen_01"}
+
+FAULT_RELAY_MALFUNCTION = 1 << 0   # panda board/sys/sys.h
 
 # UDS Radar
 RADAR_REQ_ADDR  = 0x757
@@ -329,13 +340,16 @@ def survey_bus(p, duration: float = 1.5) -> dict:
       tsk        Motor_51 TSK_Status (ACC-Zustand des Autos)
       ta01_cam   sendet die Kamera TA_01? (-> travel_assist_available)
     """
-    found = {"engine_on": None, "acc18": False, "tsk": None, "ta01_cam": False}
+    found = {"engine_on": None, "acc18": False, "tsk": None, "ta01_cam": False,
+             "radar_ids": set()}
     hb = {}
     deadline = time.monotonic() + duration
     while time.monotonic() < deadline:
         _beat(p, hb)
         for arb_id, data, bus in (p.can_recv() or []):
             if bus == BUS:
+                if arb_id in RADAR_TX_IDS:
+                    found["radar_ids"].add(arb_id)
                 if arb_id == MSG_MOTOR_54 and len(data) >= 10:
                     found["engine_on"] = bool((data[9] >> 5) & 0x01)
                 elif arb_id == MSG_ACC_18:
@@ -486,9 +500,7 @@ def safe_can_send(p, addr: int, data: bytes, bus: int, state: dict) -> bool:
         state["errs"] += 1
         if state["errs"] == 1 or state["errs"] % 50 == 0:
             print(f"\n  WARN: CAN-TX-Fehler ({state['errs']}x): {type(e).__name__}", flush=True)
-        if state["errs"] >= 150:
-            raise RuntimeError("Dauerhafte CAN-TX-Fehler -- Panda/USB neu stecken.") from e
-        return False
+        return False   # Dauerfehler behandelt der Main-Loop (Pause statt Absturz)
 
 
 def send_msg(p, msg, state: dict) -> bool:
@@ -524,12 +536,14 @@ def perform_radar_disable(p, survey: dict) -> bool:
     uds_radar_disable(p)
     keepalive_tester_present(p)
 
-    print("  Pruefe ob Radar noch ACC_18 sendet ...")
+    print("  Pruefe ob Radar noch sendet (ACC_18/ACC_19/AWV_03/MEB_AWV_01/Strukturen_01) ...")
     check = survey_bus(p, duration=0.8)
     keepalive_tester_present(p)
-    if check["acc18"]:
-        print("  FEHLGESCHLAGEN: Radar sendet weiter ACC_18 -> NICHT abgeschaltet.")
+    if check["radar_ids"]:
+        names = ", ".join(sorted(RADAR_TX_IDS[a] for a in check["radar_ids"]))
+        print(f"  FEHLGESCHLAGEN: Radar sendet weiter ({names}) -> NICHT abgeschaltet.")
         print("  -> Kein Laengsbefehl (Lenkung only). Motor-aus pruefen / neu versuchen.")
+        print("     (Sonst wuerde der Panda Relay-Malfunction melden und ALLES blocken.)")
         return False
     print("  OK: Radar still. Wir uebernehmen die Laengsregelung.")
     return True
@@ -538,11 +552,14 @@ def perform_radar_disable(p, survey: dict) -> bool:
 # ─── Safety-Setup fuer den Control-Loop ────────────────────────────────────────
 
 def setup_control_safety(p, bench: bool, radar_disabled: bool) -> tuple[int, str]:
-    param = FLAG_VW_LONG_CONTROL
+    # LONG nur zusammen mit DISABLE_RADAR: LONG allein (param=5) nimmt ACC_18/ACC_19 mit
+    # check_relay in die TX-Liste. In Kamera-Position sendet der Stock-Radar ACC_18 auf
+    # Bus 0 -> nach 1 s relay_malfunction -> auch HCA_03 geblockt (Lenkung tot).
+    param = 0
     if bench:
         param |= FLAG_VW_BENCH_TEST
     if radar_disabled:
-        param |= FLAG_VW_DISABLE_RADAR
+        param |= FLAG_VW_LONG_CONTROL | FLAG_VW_DISABLE_RADAR
     try:
         p.set_safety_mode(SAFETY_VOLKSWAGEN_MEB, param)
         h = p.health()
@@ -554,12 +571,14 @@ def setup_control_safety(p, bench: bool, radar_disabled: bool) -> tuple[int, str
             f"FEHLER: VOLKSWAGEN_MEB Modus nicht verfuegbar: {e}\n"
             "-> Debug-Firmware flashen: python scripts/flash_panda.py"
         )
-    parts = ["LONG"]
+    parts = []
+    if radar_disabled:
+        parts.append("LONG")
     if bench:
         parts.append("BENCH")
     if radar_disabled:
         parts.append("DISABLE_RADAR")
-    return param, f"VOLKSWAGEN_MEB + {'|'.join(parts)} (param={param})"
+    return param, f"VOLKSWAGEN_MEB + {'|'.join(parts) or 'STOCK'} (param={param})"
 
 
 # ─── Hauptschleife ─────────────────────────────────────────────────────────────
@@ -734,6 +753,9 @@ def main() -> None:
     recover_hold    = 0
     long_disabled_counter = 0
     long_override_counter = 0
+    relay_warned    = False
+    paused          = False       # Auto aus / USB haengt -> nichts senden, warten
+    last_rx         = time.monotonic()
     t_start         = time.monotonic()
 
     try:
@@ -753,6 +775,7 @@ def main() -> None:
             for arb_id, data, bus in (p.can_recv() or []):
                 if bus != BUS:
                     continue
+                last_rx = t0
                 if arb_id == MSG_LH_EPS_03 and len(data) >= 8:
                     eps_angle = parse_lh_eps_03_angle(data)
                     driver_torque = parse_lh_eps_03_torque(data)
@@ -784,6 +807,38 @@ def main() -> None:
                     faults = h.get("faults", "?")
                 except Exception:
                     pass
+                if isinstance(faults, int) and faults & FAULT_RELAY_MALFUNCTION and not relay_warned:
+                    relay_warned = True
+                    print("\n  FEHLER: Panda meldet RELAY-MALFUNCTION -> ALLE TX geblockt (auch Lenkung).\n"
+                          "  Ein anderes Steuergeraet sendet eine unserer Nachrichten auf Bus 0:\n"
+                          "    - HCA_03/LDW_02 von der Kamera  -> Lane Assist an? (geht nach Zuendung wieder an)\n"
+                          "    - ACC_18/AWV_03/... vom Radar   -> Radar nicht (mehr) abgeschaltet\n"
+                          "  Bleibt bis zum Neustart des Scripts gesetzt.", flush=True)
+
+            # ── Auto aus / USB haengt -> pausieren statt abstuerzen ───────────
+            rx_dead = time.monotonic() - last_rx > BUS_TIMEOUT_S
+            tx_dead = tx_state["errs"] >= TX_PAUSE_ERRS
+            if rx_dead or tx_dead:
+                if not paused:
+                    paused = True
+                    active = False
+                    why = "kein CAN-Empfang (Zuendung aus?)" if rx_dead else "CAN-TX haengt (USB-Timeout)"
+                    if long_enabled:
+                        # Ohne Radar-Ersatz-Stream wacht der Radar auf; nach Zuendzyklus ist
+                        # der Disable eh weg -> Weitermachen wuerde Relay-Malfunction geben.
+                        print(f"\n\n  {why} -> Laengs-Lauf beendet (Radar-Disable ist damit verloren).")
+                        break
+                    print(f"\n\n  {why} -> Senden pausiert, warte auf Auto ... (Ctrl+C beendet)", flush=True)
+                if f % RATE_HZ == 0:   # 1 Hz Probe-Frame (Standby), testet ob TX wieder geht
+                    safe_can_send(p, 0x303, build_hca03(0.0, 0.0, False), BUS, tx_state)
+                time.sleep(max(0.0, period - (time.monotonic() - t0)))
+                continue
+            if paused:
+                paused = False
+                steering_power = 0.0
+                curvature_last = 0.0
+                recover_hold   = RECOVER_HOLD_FRAMES
+                print("\n  Auto/USB wieder da -> STANDBY. Mit A neu aktivieren.", flush=True)
 
             # Buttons
             if joy.get_button(0):
@@ -808,10 +863,15 @@ def main() -> None:
                 recover_hold -= 1
             steer_active = active and controllable and recover_hold == 0
 
-            hca_enabled, curvature, steering_power = ramp_steering_power(
+            hca_enabled, curv_goal, steering_power = ramp_steering_power(
                 steer_active, steering_power, curv_target, curvature_last,
                 speed_kmh / 3.6, standstill_test=standstill_test,
             )
+            if hca_enabled:
+                # Krümmung nur um CURV_SLEW pro Frame ändern (Lateral-Jerk-Limit der Safety)
+                curvature = max(curvature_last - CURV_SLEW, min(curvature_last + CURV_SLEW, curv_goal))
+            else:
+                curvature = 0.0   # Kraft ist dann 0 — Krümmung darf sofort auf 0
             curvature_last = curvature
             safe_can_send(p, 0x303, build_hca03(curvature, steering_power, hca_enabled), BUS, tx_state)
 

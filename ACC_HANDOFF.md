@@ -49,7 +49,8 @@ scons board/obj/panda_h7.bin.signed -j4
 | 3 | 8 | `DISABLE_RADAR` | Radar-Ersatz/Abschaltung |
 
 - Lenken im Stand: **param = 4**.
-- Längs-Test bisher: **param = 1|4 = 5** (LONG | BENCH) — **unvollständig**, siehe ACC unten.
+- Längs (Kamera-Position): **nur param = 13** (LONG | BENCH | DISABLE_RADAR), und nur nachdem der Radar per UDS still ist.
+- ⚠️ **param = 5 (LONG ohne DISABLE_RADAR) tötet in Kamera-Position auch die Lenkung:** LONG nimmt ACC_18/ACC_19 mit `check_relay` in die TX-Liste; der Stock-Radar sendet ACC_18 auf Bus 0 → nach 1 s `relay_malfunction` (`safety.h stock_ecu_check`, health `faults` Bit 0) → **alle** TX geblockt, auch HCA_03 → EPS `rejected`/`fault`. Das war die Ursache für „steer only geht nicht mehr" (Okt. 2026). Gleiches passiert, wenn der Radar nach einem Disable wieder aufwacht.
 - ⚠️ Frühere Annahme „BENCH_TEST = 2" war falsch (2 = ALT_CRC). Echtes Bench-Bit ist **4** (eigener Firmware-Patch).
 
 ---
@@ -107,10 +108,10 @@ Beim Test mit `steer_and_acc_test.py` (sendet nur ACC_18) kamen Dash-Warnungen *
 ## 6. Konkreter Plan für nächste Sitzung (ACC)
 
 1. **Netzwerkposition bestimmen** (Gateway vs Kamera) — read-only Bus-Analyse. Entscheidet ob Radar-Disable nötig.
-2. **`steer_and_acc_test.py` auf den heutigen Stand bringen:** Heartbeat-Loop, QFK_01-Status, Auto-Recovery, Logger (alles aus `steer_test_high.py` übernehmen — ist dort noch nicht drin).
-3. **Message-Satz vervollständigen** (mind. TA_01 + ACC_19; bei Disable-Radar zusätzlich AWV_03/MEB_AWV_01/Strukturen_01 + Tester-Present). Alle via CANPacker.
-4. **Safety-Param** anpassen: `LONG|BENCH (=5)`, ggf. `|DISABLE_RADAR (=13)`.
-5. **Vorsichtig testen:** rollend, nicht <3 km/h; AEB ist dann AUS → Fuß auf der Bremse; gedrosseltes Gas-Limit (`--accel-max`, Default 1.0 m/s² ist schon drin).
+2. ~~`steer_and_acc_test.py` auf den Stand bringen~~ — erledigt (Heartbeat, QFK_01, Auto-Recovery, Logger, Krümmungs-Rampe).
+3. ~~Message-Satz vervollständigen~~ — erledigt (TA_01, ACC_19, Radar-Ersatz-Messages, Tester-Present). Offline mit CANPacker geprüft.
+4. **Safety-Param prüfen:** Der Code setzt `LONG|BENCH (=5)` bzw. `|DISABLE_RADAR (=13)`. Die Flag-Werte stimmen mit `volkswagen_common.h` überein.
+5. **Im Fahrzeug testen** (`4_acc_fahrtest.bat`): rollend, nicht <3 km/h; AEB ist dann AUS → Fuß auf der Bremse; gedrosseltes Gas-Limit (`--accel-max`, Default 1.0 m/s²).
 
 ---
 
@@ -118,7 +119,8 @@ Beim Test mit `steer_and_acc_test.py` (sendet nur ACC_18) kamen Dash-Warnungen *
 
 - `scripts/steer_test_high.py` — **Referenz** (Lenken): Heartbeat, QFK_01-Status, Power-Ramp, Auto-Recovery, CSV-Logger (`scripts/logs/`). Richtungs-Vorzeichen `curv = +raw_x`.
 - `scripts/steer_test.py` — sanftes Lenken (gleiche Fixes, speed-Ramp).
-- `scripts/steer_and_acc_test.py` — Lenken + ACC_18 (RT=Gas, LT=Bremse, `--accel-max`). **Noch unvollständig für ACC**, Heartbeat/QFK/Auto-Recovery/Logger noch NICHT übernommen.
+- `scripts/steer_and_acc_test.py` — Lenken + ACC (RT=Gas, LT=Bremse, `--accel-max`). Enthält Heartbeat (5 Hz), QFK_01-Status, Auto-Recovery, Logger, TA_01/ACC_19 und den Radar-Ersatz (AWV_03/MEB_AWV_01/Strukturen_01/0x700). Krümmung wird mit `CURV_SLEW` rampiert. **Im Fahrzeug noch nicht durchgetestet** (Stand: Message-Builder offline geprüft).
+- Batch-Dateien: `3_steer_only.bat` (nur Lenken, Radar bleibt aktiv) und `4_acc_fahrtest.bat` (Lenken + ACC mit `--disable-radar`).
 - `scripts/can_tx_diag.py` — CAN-TX/Health-Diagnose.
 - `scripts/flash_panda.py` — Flasher (Option [2] → `firmware/panda_h7.bin.signed`). Flash-Tipp Windows: wenn `LIBUSB_ERROR` mitten im Flash, ist der Panda im Bootstub — einfach nochmal aus dem Bootstub flashen (`reconnect=False`).
 - `panda-fw/` — vendored Firmware-Quelle + `PATCH_NOTES.md`.

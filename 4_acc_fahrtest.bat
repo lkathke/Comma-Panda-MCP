@@ -10,6 +10,10 @@ REM    4) Tempomat-Hauptschalter an, einmal SET -> TSK sollte 2..5 zeigen
 REM    5) Losfahren, ueber 3 km/h (darunter ist Accel gesperrt)
 REM    6) Fuss UEBER der Bremse (nicht drauf!), dann A, dann vorsichtig RT
 REM
+REM  STAND: Script ist vollstaendig (Heartbeat, QFK_01-Status, Auto-Recovery,
+REM  Kruemmungs-Rampe, Logger nach scripts\logs\acclog_*.csv). Im Fahrzeug
+REM  noch nicht durchgetestet - beim ersten Lauf Log pruefen.
+REM
 REM  AEB IST WAEHREND DES LAUFS AUS. Privatgelaende / leere Strasse.
 REM  Ctrl+C ist immer sicher: Panda silent nach 2s, Radar zurueck nach 5s.
 REM ===========================================================================
@@ -23,6 +27,23 @@ if not exist "%PY%" (
 REM --- Gas-Limit hier anpassen (0.5 = sehr zahm, 1.0 = Default) ---
 set ACCEL_MAX=1.0
 
+echo ===========================================================================
+echo  4 - FAHRTEST: Lenkung + Gas/Bremse   *** HOECHSTES RISIKO ***
+echo ---------------------------------------------------------------------------
+echo  ABLAUF:
+echo    1^) Zuendung an, MOTOR AUS, Lane Assist aus
+echo    2^) Auf "OK: Radar still" warten
+echo    3^) Motor starten - auf Front-Assist-Warnung achten (= Radar zurueck!)
+echo    4^) Tempomat-Hauptschalter an, einmal SET - TSK sollte 2 bis 5 zeigen
+echo    5^) Losfahren, ueber 3 km/h (darunter ist Accel gesperrt)
+echo    6^) Fuss UEBER der Bremse (nicht drauf!), dann A, dann vorsichtig RT
+echo.
+echo  AEB IST WAEHREND DES LAUFS AUS. Privatgelaende / leere Strasse.
+echo  Ctrl+C ist sicher: Panda silent nach 2s, Radar zurueck nach 5s.
+echo  Tasten: Stick links = Lenken, RT = Gas, LT = Bremse, A = an, B = aus.
+echo  Log: scripts\logs\acclog_*.csv
+echo ===========================================================================
+echo.
 echo FAHRTEST - Gas-Limit %ACCEL_MAX% m/s2, Radar wird abgeschaltet.
 echo Motor muss beim Start AUS sein.
 echo.
